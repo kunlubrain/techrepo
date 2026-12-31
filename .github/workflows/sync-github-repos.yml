@@ -1,0 +1,35 @@
+name: Sync Agentic AI GitHub Repos
+
+on:
+  schedule:
+    - cron: "15 4 * * 1" # Weekly on Monday at 04:15 UTC (05:15 CET / 06:15 CEST)
+  workflow_dispatch:     # Allow manual runs from the Actions tab
+
+jobs:
+  sync:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up uv & Python
+        uses: astral-sh/setup-uv@v5
+        with:
+          python-version: "3.12"
+          enable-cache: true
+
+      - name: Install dependencies
+        run: uv sync --locked
+
+      - name: Lint & format check (ruff)
+        run: |
+          uv run ruff check .
+          uv run ruff format --check .
+
+      - name: Fetch Agentic AI repos via langin and sync to Google Sheet
+        env:
+          GOOGLE_SHEET_WEB_APP_URL: ${{ secrets.GOOGLE_SHEET_WEB_APP_URL }}
+          GOOGLE_SHEET_TOKEN: ${{ secrets.GOOGLE_SHEET_TOKEN }}
+          GH_TOKEN: ${{ secrets.GH_TOKEN || github.token }}
+        run: uv run python sync_github.py
