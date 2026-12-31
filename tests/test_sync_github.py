@@ -32,7 +32,9 @@ def _make_doc(**overrides: object) -> SimpleNamespace:
 class NormalizeTests(unittest.TestCase):
     def test_normalize_repo_full_includes_sample_date(self) -> None:
         doc = _make_doc(extra={"source": "github", "homepage": "https://hermesagent.com"})
-        row = sync_github.normalize_repo(doc, sample_date="2026-12-31", window="30d")
+        row = sync_github.normalize_repo(
+            doc, sample_date="2026-12-31", window="30d", query="ai agent"
+        )
         self.assertEqual(
             row,
             {
@@ -46,6 +48,7 @@ class NormalizeTests(unittest.TestCase):
                 "Topic": "agentic-ai; multi-agent",
                 "SampleDate": "2026-12-31",
                 "Window": "30d",
+                "Query": "ai agent",
             },
         )
 
@@ -68,17 +71,35 @@ class NormalizeTests(unittest.TestCase):
         self.assertEqual(row["Topic"], "")
         self.assertEqual(row["SampleDate"], "2026-12-31")
         self.assertEqual(row["Window"], "")
+        self.assertEqual(row["Query"], "")
 
     def test_normalize_and_deduplicate_sorts_by_stars_desc(self) -> None:
         docs = [
-            _make_doc(id="a/low", url="https://github.com/a/low", stargazers_count=10),
-            _make_doc(id="b/high", url="https://github.com/b/high", stargazers_count=500),
-            _make_doc(id="b/high", url="https://github.com/b/high/", stargazers_count=999),
+            _make_doc(
+                id="a/low",
+                url="https://github.com/a/low",
+                stargazers_count=10,
+                extra={"_query": "ai agent"},
+            ),
+            _make_doc(
+                id="b/high",
+                url="https://github.com/b/high",
+                stargazers_count=500,
+                extra={"_query": "ai agent"},
+            ),
+            _make_doc(
+                id="b/high",
+                url="https://github.com/b/high/",
+                stargazers_count=999,
+                extra={"_query": "ontology"},
+            ),
             _make_doc(id="", url="https://github.com/invalid/name", title=""),
         ]
         rows = sync_github.normalize_and_deduplicate(docs, sample_date="2026-12-31")
         self.assertEqual([r["RepoName"] for r in rows], ["b/high", "a/low"])
         self.assertEqual([r["Stars"] for r in rows], [500, 10])
+        self.assertEqual(rows[0]["Query"], "ai agent; ontology")
+        self.assertEqual(rows[1]["Query"], "ai agent")
 
 
 class RateLimitAndCacheTests(unittest.TestCase):

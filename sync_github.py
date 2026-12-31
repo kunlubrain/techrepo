@@ -176,8 +176,9 @@ def normalize_repo(
     *,
     sample_date: str | None = None,
     window: str = "",
+    query: str = "",
 ) -> dict[str, Any] | None:
-    """Map a korpus GitHubDocument to the 10-column 'github' sheet row schema."""
+    """Map a korpus GitHubDocument to the 11-column 'github' sheet row schema."""
     repo_name = (getattr(doc, "id", None) or getattr(doc, "title", None) or "").strip()
     url = _clean_url(getattr(doc, "url", None))
     if not repo_name or not url:
@@ -197,6 +198,12 @@ def normalize_repo(
 
     resolved_sample_date = sample_date or dt.datetime.now(dt.UTC).strftime("%Y-%m-%d")
 
+    resolved_query = query
+    if not resolved_query and isinstance(extra, dict):
+        raw_q = extra.get("_query")
+        if isinstance(raw_q, str):
+            resolved_query = raw_q.strip()
+
     return {
         "RepoName": repo_name,
         "URL": url,
@@ -208,6 +215,7 @@ def normalize_repo(
         "Topic": _format_topics(getattr(doc, "topics", None)),
         "SampleDate": resolved_sample_date,
         "Window": window,
+        "Query": resolved_query,
     }
 
 
@@ -216,24 +224,34 @@ def normalize_and_deduplicate(
     *,
     sample_date: str | None = None,
     window: str = "",
+    query: str = "",
 ) -> list[dict[str, Any]]:
     """Normalize documents, deduplicate by URL/RepoName, and sort by Stars desc."""
     rows: list[dict[str, Any]] = []
-    seen_urls: set[str] = set()
-    seen_names: set[str] = set()
+    by_url: dict[str, dict[str, Any]] = {}
+    by_name: dict[str, dict[str, Any]] = {}
 
     for doc in docs:
-        row = normalize_repo(doc, sample_date=sample_date, window=window)
+        row = normalize_repo(doc, sample_date=sample_date, window=window, query=query)
         if row is None:
             continue
 
         norm_url = row["URL"].rstrip("/").lower()
         norm_name = row["RepoName"].lower()
-        if norm_url in seen_urls or norm_name in seen_names:
+        existing_row = by_url.get(norm_url) or by_name.get(norm_name)
+        if existing_row is not None:
+            new_q = row["Query"]
+            if new_q:
+                existing_queries = [
+                    q.strip() for q in existing_row["Query"].split(";") if q.strip()
+                ]
+                if new_q.lower() not in {q.lower() for q in existing_queries}:
+                    existing_queries.append(new_q)
+                    existing_row["Query"] = "; ".join(existing_queries)
             continue
 
-        seen_urls.add(norm_url)
-        seen_names.add(norm_name)
+        by_url[norm_url] = row
+        by_name[norm_name] = row
         rows.append(row)
 
     rows.sort(key=lambda r: r["Stars"], reverse=True)
@@ -427,6 +445,9 @@ def fetch_github_repos(
                 wait_seconds=rate_limit_wait_seconds,
                 sleep_fn=sleep_fn,
             )
+            for doc in docs:
+                if isinstance(getattr(doc, "extra", None), dict):
+                    doc.extra["_query"] = single_query
             all_docs.extend(docs)
 
     window = f"{created_within_days}d" if created_within_days is not None else ""
