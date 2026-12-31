@@ -77,3 +77,58 @@ Configure these repository secrets in **Settings → Secrets and variables → A
 - `GOOGLE_SHEET_WEB_APP_URL`
 - `GOOGLE_SHEET_TOKEN`
 - `GH_TOKEN` *(optional)*
+
+## Deploying on Hetzner or Cloudflare
+
+### Option A: Hetzner Cloud (VPS + `cron`) — Recommended for self-hosting Python
+Hetzner works directly with `uv`, `.env`, and long `--rate-limit-wait` pauses.
+
+1. **Install `uv` and clone the repo** on your Hetzner server (Ubuntu/Debian):
+   ```bash
+   curl -LsSf https://astral.sh/uv/install.sh | sh
+   git clone <YOUR_REPO_URL> /opt/techrepo
+   cd /opt/techrepo
+   /root/.local/bin/uv sync --locked
+   ```
+2. **Prepare environment variables** (`.env`):
+   ```bash
+   cp .env.example .env
+   chmod 600 .env
+   ```
+   Edit `.env` and fill in:
+   ```dotenv
+   GOOGLE_SHEET_WEB_APP_URL=https://script.google.com/macros/s/YOUR_DEPLOYMENT_ID/exec
+   GOOGLE_SHEET_TOKEN=your_secret_token
+   GH_TOKEN=ghp_optional_github_pat
+   ```
+3. **Verify manually**:
+   ```bash
+   /root/.local/bin/uv run python sync_github.py --dry-run --limit 3
+   /root/.local/bin/uv run python sync_github.py --query "ai agent;ontology" --limit 20 --created-within-days 30
+   ```
+4. **Schedule weekly & monthly runs** via `crontab -e`:
+   ```cron
+   # Weekly Monday 04:15 UTC
+   15 4 * * 1 cd /opt/techrepo && /root/.local/bin/uv run python sync_github.py >> /var/log/techrepo-sync.log 2>&1
+   # Monthly 1st 07:15 UTC (60d window, limit 50)
+   15 7 1 * * cd /opt/techrepo && /root/.local/bin/uv run python sync_github.py --created-within-days 60 --limit 50 >> /var/log/techrepo-sync.log 2>&1
+   ```
+
+### Option B: Cloudflare (Cron Trigger → GitHub Actions, or Cloudflare Containers)
+Standard Cloudflare Workers cannot run `uv` / arbitrary Python packages or sleep for `--rate-limit-wait 3600`, so use one of these two patterns:
+
+1. **Cloudflare Worker Cron Trigger → GitHub Actions `workflow_dispatch`** *(simplest)*:
+   - Store `GOOGLE_SHEET_WEB_APP_URL`, `GOOGLE_SHEET_TOKEN`, and optional `GH_TOKEN` in **GitHub Actions secrets** (as above).
+   - In a Cloudflare Worker project (`wrangler.toml`), configure a cron trigger:
+     ```toml
+     [triggers]
+     crons = ["15 4 * * 1", "15 7 1 * *"]
+     ```
+   - Set the GitHub PAT secret in Cloudflare so the Worker can trigger `workflow_dispatch`:
+     ```bash
+     npx wrangler secret put GH_PAT
+     ```
+   - Have the Worker's `scheduled()` handler `POST` to `https://api.github.com/repos/<owner>/<repo>/actions/workflows/sync-github-repos.yml/dispatches` (and `sync-github-repos-monthly.yml` on the 1st).
+2. **Cloudflare Containers**:
+   - Package `pyproject.toml`, `uv.lock`, and `sync_github.py` into a Python `3.12` Docker image with `uv sync --locked`.
+   - Inject `GOOGLE_SHEET_WEB_APP_URL`, `GOOGLE_SHEET_TOKEN`, and `GH_TOKEN` via `npx wrangler secret put <NAME>`.
