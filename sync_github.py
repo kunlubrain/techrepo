@@ -240,6 +240,21 @@ def normalize_and_deduplicate(
     return rows
 
 
+def parse_queries(raw_query: str) -> list[str]:
+    """Split a semicolon-delimited query string into unique non-empty queries."""
+    seen: set[str] = set()
+    queries: list[str] = []
+    for part in raw_query.split(";"):
+        cleaned = part.strip()
+        if not cleaned:
+            continue
+        key = cleaned.lower()
+        if key not in seen:
+            seen.add(key)
+            queries.append(cleaned)
+    return queries
+
+
 def _search_github_repos(
     gh: Any,
     *,
@@ -352,6 +367,16 @@ def _enrich_readme_images(
                 default_branch=default_branch,
             )
 
+        # Cache in memory so subsequent keywords in the same run skip /readme
+        cached_homepage = ""
+        if isinstance(getattr(doc, "extra", None), dict):
+            cached_homepage = _clean_url(doc.extra.get("homepage", ""))
+        existing_repos[repo_name.lower()] = {
+            "RepoName": repo_name,
+            "Image": _first_valid_image(doc),
+            "Homepage": cached_homepage,
+        }
+
     logger.info(
         "README enrichment complete: reused=%d from sheet cache, fetched=%d from GitHub.",
         reused_count,
@@ -372,30 +397,40 @@ def fetch_github_repos(
     sleep_fn: Callable[[float], None] = time.sleep,
 ) -> list[dict[str, Any]]:
     """Fetch, enrich (skipping existing RepoName READMEs), and normalize GitHub repos."""
+    queries = parse_queries(query)
+    if not queries:
+        return []
+
     source_kwargs: dict[str, Any] = {}
     if gh_token:
         source_kwargs["token"] = gh_token
 
+    cache = existing_repos if existing_repos is not None else {}
+    all_docs: list[Any] = []
+
     with korpus.get_source("github", **source_kwargs) as gh:
-        docs = _search_github_repos(
-            gh,
-            query=query,
-            limit=limit,
-            created_within_days=created_within_days,
-            wait_seconds=rate_limit_wait_seconds,
-            sleep_fn=sleep_fn,
-        )
-        _enrich_readme_images(
-            gh,
-            docs,
-            existing_repos=existing_repos or {},
-            include_readme=include_readme,
-            wait_seconds=rate_limit_wait_seconds,
-            sleep_fn=sleep_fn,
-        )
+        for single_query in queries:
+            logger.info("Searching GitHub for query=%r (limit=%d)...", single_query, limit)
+            docs = _search_github_repos(
+                gh,
+                query=single_query,
+                limit=limit,
+                created_within_days=created_within_days,
+                wait_seconds=rate_limit_wait_seconds,
+                sleep_fn=sleep_fn,
+            )
+            _enrich_readme_images(
+                gh,
+                docs,
+                existing_repos=cache,
+                include_readme=include_readme,
+                wait_seconds=rate_limit_wait_seconds,
+                sleep_fn=sleep_fn,
+            )
+            all_docs.extend(docs)
 
     window = f"{created_within_days}d" if created_within_days is not None else ""
-    return normalize_and_deduplicate(docs, sample_date=sample_date, window=window)
+    return normalize_and_deduplicate(all_docs, sample_date=sample_date, window=window)
 
 
 def post_to_google_sheet(
@@ -449,7 +484,10 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     parser.add_argument(
         "--query",
         default=DEFAULT_QUERY,
-        help=f"GitHub search keyword (default: {DEFAULT_QUERY!r})",
+        help=(
+            "GitHub search keyword(s), semicolon-separated for multiple "
+            f"(default: {DEFAULT_QUERY!r})"
+        ),
     )
     parser.add_argument(
         "--limit",

@@ -148,6 +148,41 @@ class RateLimitAndCacheTests(unittest.TestCase):
         self.assertEqual(new_doc.image_urls, ["https://example.com/new.png"])
         mock_gh._fetch_readme.assert_called_once_with("owner", "new")
 
+    def test_parse_queries_splits_trims_and_deduplicates(self) -> None:
+        self.assertEqual(
+            sync_github.parse_queries("ai agent; ontology ; ; AI agent; chatbot"),
+            ["ai agent", "ontology", "chatbot"],
+        )
+
+    def test_enrich_readme_images_caches_newly_fetched_repo_in_memory(self) -> None:
+        cache: dict[str, dict[str, str]] = {}
+        doc_first = _make_doc(id="owner/shared", image_urls=[])
+        doc_second = _make_doc(id="owner/shared", image_urls=[])
+
+        mock_gh = MagicMock()
+        mock_gh._fetch_readme.return_value = "![logo](https://example.com/shared.png)"
+
+        sync_github._enrich_readme_images(
+            mock_gh,
+            [doc_first],
+            existing_repos=cache,
+            include_readme=True,
+            wait_seconds=10,
+            sleep_fn=lambda _: None,
+        )
+        sync_github._enrich_readme_images(
+            mock_gh,
+            [doc_second],
+            existing_repos=cache,
+            include_readme=True,
+            wait_seconds=10,
+            sleep_fn=lambda _: None,
+        )
+
+        self.assertEqual(doc_first.image_urls, ["https://example.com/shared.png"])
+        self.assertEqual(doc_second.image_urls, ["https://example.com/shared.png"])
+        mock_gh._fetch_readme.assert_called_once_with("owner", "shared")
+
 
 class PostAndCliTests(unittest.TestCase):
     @patch("sync_github.requests.post")
