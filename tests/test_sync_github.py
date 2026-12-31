@@ -7,6 +7,8 @@ import unittest
 from types import SimpleNamespace
 from unittest.mock import MagicMock, patch
 
+from korpus.exceptions import RateLimitError, SourceFetchError
+
 import sync_github
 
 
@@ -19,6 +21,7 @@ def _make_doc(**overrides: object) -> SimpleNamespace:
         "stargazers_count": 1234,
         "date": dt.datetime(2026, 11, 18, 10, 30, tzinfo=dt.UTC),
         "topics": ["agentic-ai", " multi-agent ", "Agentic-AI", ""],
+        "default_branch": "main",
         "image_urls": ["not-a-url", "https://example.com/preview.png", "https://example.com/2.png"],
         "extra": {"source": "github"},
     }
@@ -27,9 +30,9 @@ def _make_doc(**overrides: object) -> SimpleNamespace:
 
 
 class NormalizeTests(unittest.TestCase):
-    def test_normalize_repo_full(self) -> None:
-        doc = _make_doc()
-        row = sync_github.normalize_repo(doc)
+    def test_normalize_repo_full_includes_sample_date(self) -> None:
+        doc = _make_doc(extra={"source": "github", "homepage": "https://hermesagent.com"})
+        row = sync_github.normalize_repo(doc, sample_date="2026-12-31", window="30d")
         self.assertEqual(
             row,
             {
@@ -37,10 +40,12 @@ class NormalizeTests(unittest.TestCase):
                 "URL": "https://github.com/owner/repo",
                 "Description": "An agentic framework",
                 "Stars": 1234,
-                "Homepage": "",
+                "Homepage": "https://hermesagent.com",
                 "Image": "https://example.com/preview.png",
                 "CreationDate": "2026-11-18",
                 "Topic": "agentic-ai; multi-agent",
+                "SampleDate": "2026-12-31",
+                "Window": "30d",
             },
         )
 
@@ -53,7 +58,7 @@ class NormalizeTests(unittest.TestCase):
             image_urls=[],
             extra={"homepage": "ftp://invalid.example.com"},
         )
-        row = sync_github.normalize_repo(doc)
+        row = sync_github.normalize_repo(doc, sample_date="2026-12-31")
         assert row is not None
         self.assertEqual(row["Description"], "")
         self.assertEqual(row["Stars"], 0)
@@ -61,6 +66,8 @@ class NormalizeTests(unittest.TestCase):
         self.assertEqual(row["Image"], "")
         self.assertEqual(row["CreationDate"], "")
         self.assertEqual(row["Topic"], "")
+        self.assertEqual(row["SampleDate"], "2026-12-31")
+        self.assertEqual(row["Window"], "")
 
     def test_normalize_and_deduplicate_sorts_by_stars_desc(self) -> None:
         docs = [
@@ -69,9 +76,77 @@ class NormalizeTests(unittest.TestCase):
             _make_doc(id="b/high", url="https://github.com/b/high/", stargazers_count=999),
             _make_doc(id="", url="https://github.com/invalid/name", title=""),
         ]
-        rows = sync_github.normalize_and_deduplicate(docs)
+        rows = sync_github.normalize_and_deduplicate(docs, sample_date="2026-12-31")
         self.assertEqual([r["RepoName"] for r in rows], ["b/high", "a/low"])
         self.assertEqual([r["Stars"] for r in rows], [500, 10])
+
+
+class RateLimitAndCacheTests(unittest.TestCase):
+    def test_backoff_pauses_and_retries_on_403_and_429(self) -> None:
+        calls = 0
+        sleeps: list[float] = []
+
+        def flaky() -> str:
+            nonlocal calls
+            calls += 1
+            if calls == 1:
+                raise RateLimitError("rate limited", status_code=429)
+            if calls == 2:
+                raise SourceFetchError("forbidden", status_code=403)
+            return "ok"
+
+        result = sync_github.call_with_rate_limit_backoff(
+            flaky,
+            label="test-call",
+            wait_seconds=120,
+            max_retries=3,
+            sleep_fn=sleeps.append,
+        )
+        self.assertEqual(result, "ok")
+        self.assertEqual(calls, 3)
+        self.assertEqual(sleeps, [120, 120])
+
+    @patch("sync_github.requests.get")
+    def test_fetch_existing_repos_from_sheet_maps_reponame(self, mock_get: MagicMock) -> None:
+        mock_resp = MagicMock()
+        mock_resp.json.return_value = {
+            "status": "ok",
+            "sheet": "github",
+            "values": [
+                ["RepoName", "URL", "Image", "Homepage"],
+                ["owner/cached", "https://github.com/owner/cached", "https://img.test/a.png", ""],
+            ],
+        }
+        mock_get.return_value = mock_resp
+
+        existing = sync_github.fetch_existing_repos_from_sheet(
+            web_app_url="https://script.google.com/macros/s/test/exec",
+            token="secret",
+        )
+        self.assertIn("owner/cached", existing)
+        self.assertEqual(existing["owner/cached"]["Image"], "https://img.test/a.png")
+
+    def test_enrich_readme_images_skips_cached_repos(self) -> None:
+        cached_doc = _make_doc(id="owner/cached", image_urls=[])
+        new_doc = _make_doc(id="owner/new", image_urls=[])
+
+        mock_gh = MagicMock()
+        mock_gh._fetch_readme.return_value = "![logo](https://example.com/new.png)"
+
+        sync_github._enrich_readme_images(
+            mock_gh,
+            [cached_doc, new_doc],
+            existing_repos={
+                "owner/cached": {"RepoName": "owner/cached", "Image": "https://cached.test/img.png"}
+            },
+            include_readme=True,
+            wait_seconds=10,
+            sleep_fn=lambda _: None,
+        )
+
+        self.assertEqual(cached_doc.image_urls, ["https://cached.test/img.png"])
+        self.assertEqual(new_doc.image_urls, ["https://example.com/new.png"])
+        mock_gh._fetch_readme.assert_called_once_with("owner", "new")
 
 
 class PostAndCliTests(unittest.TestCase):
@@ -81,8 +156,8 @@ class PostAndCliTests(unittest.TestCase):
         mock_resp.status_code = 200
         mock_resp.json.return_value = {
             "status": "ok",
-            "sheet": "Github",
-            "mode": "overwrite",
+            "sheet": "github",
+            "mode": "append",
             "written": 1,
         }
         mock_post.return_value = mock_resp
@@ -94,6 +169,8 @@ class PostAndCliTests(unittest.TestCase):
         )
         self.assertEqual(result["written"], 1)
         mock_post.assert_called_once()
+        sent_json = mock_post.call_args.kwargs["json"]
+        self.assertEqual(sent_json["mode"], "append")
 
     @patch("sync_github.requests.post")
     def test_post_to_google_sheet_error_status_raises(self, mock_post: MagicMock) -> None:
