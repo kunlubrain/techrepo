@@ -41,6 +41,9 @@ uv run python sync_github.py --query "AI agent" --limit 200
 
 # Filter to repositories created within the last 30 days
 uv run python sync_github.py --query "AI agent" --limit 20 --created-within-days 30
+
+# Multiple keywords separated by ';' (reuses in-memory cache across keywords)
+uv run python sync_github.py --query "ai agent;ontology;chatbot;knowledge graph" --limit 20 --created-within-days 30
 ```
 
 Test fetching and normalization locally without writing to Google Sheets (`--dry-run`):
@@ -50,7 +53,7 @@ uv run python sync_github.py --dry-run --limit 5
 ```
 
 Optional flags:
-- `--query "Agentic AI"`: Search keyword
+- `--query "Agentic AI"`: Search keyword(s); separate multiple keywords with `;` (e.g. `"ai agent;ontology"`)
 - `--limit 30`: Maximum number of repositories to fetch (supports `> 100` via pagination)
 - `--created-within-days N`: Restrict to repositories created within the last `N` days
 - `--no-readme`: Skip README image extraction
