@@ -27,6 +27,7 @@ Required environment variables:
 - `GOOGLE_SHEET_WEB_APP_URL`: Apps Script `/exec` URL
 - `GOOGLE_SHEET_TOKEN`: Shared token matching Apps Script `SECRET_TOKEN`
 - `GH_TOKEN` *(optional)*: GitHub Personal Access Token for higher API rate limits
+- `GEMINI_API_KEY` *(for `sync_news.py`)*: Google Gemini API key for Google Search grounding
 
 ## Manual CLI Usage
 
@@ -60,6 +61,25 @@ Optional flags:
 - `--rate-limit-wait 3600`: Seconds to pause before retrying on GitHub HTTP `403` / `429`
 - `--dry-run`: Print normalized JSON rows to stdout without posting to Google Sheets
 
+### Daily AI & Tech News (`sync_news.py`)
+
+Pull daily AI & tech news via Gemini (`gemini-2.5-flash`) + Google Search grounding, overwrite `hot`, and append to `dump`:
+
+```bash
+# Default: 3 serial prompts (General AI & Tech, Agentic Coding, AI Startup Funding) for today (Europe/Berlin)
+uv run python sync_news.py
+
+# Local test with limit, custom query, and/or specific date (--dry-run skips Google Sheets)
+uv run python sync_news.py --query "Agentic AI" --limit 10 --date 2027-01-01 --dry-run
+```
+
+Optional flags:
+- `--query "..."`: Custom prompt(s), semicolon-separated, instead of the 3 default prompts
+- `--limit N`: Maximum number of deduplicated articles to keep
+- `--date YYYY-MM-DD`: Reference date in `Europe/Berlin` (defaults to today)
+- `--model gemini-2.5-flash`: Gemini model ID
+- `--dry-run`: Print normalized JSON rows to stdout without posting to Google Sheets
+
 ## Development Checks
 
 ```bash
@@ -72,10 +92,12 @@ uv run python -m unittest discover -s tests -v
 
 - **Weekly** ([.github/workflows/sync-github-repos.yml](.github/workflows/sync-github-repos.yml)): runs Monday at `04:15 UTC` (`05:15 CET` / `06:15 CEST`) and manually via `workflow_dispatch`.
 - **Monthly** ([.github/workflows/sync-github-repos-monthly.yml](.github/workflows/sync-github-repos-monthly.yml)): runs on the 1st of each month at `07:15 UTC` (3 hours after the weekly job) with `--created-within-days 60 --limit 50` (sets `Window` to `60d`).
+- **Daily News** ([.github/workflows/sync-news-daily.yml](.github/workflows/sync-news-daily.yml)): runs daily at `04:00 UTC` (`05:00 CET` / `06:00 CEST`) and manually via `workflow_dispatch` (with optional `query`, `limit`, `date` inputs).
 
 Configure these repository secrets in **Settings → Secrets and variables → Actions**:
 - `GOOGLE_SHEET_WEB_APP_URL`
 - `GOOGLE_SHEET_TOKEN`
+- `GEMINI_API_KEY` *(for `sync_news.py`)*
 - `GH_TOKEN` *(optional)*
 
 ## Deploying on Hetzner or Cloudflare

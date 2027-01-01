@@ -1,0 +1,56 @@
+name: Sync Daily AI & Tech News
+
+on:
+  schedule:
+    - cron: "0 4 * * *" # Daily at 04:00 UTC (05:00 CET / 06:00 CEST)
+  workflow_dispatch:
+    inputs:
+      query:
+        description: "Optional custom query (or semicolon-separated queries)"
+        required: false
+        default: ""
+      limit:
+        description: "Optional max deduplicated articles"
+        required: false
+        default: ""
+      date:
+        description: "Optional reference date (YYYY-MM-DD, defaults to today in Europe/Berlin)"
+        required: false
+        default: ""
+
+jobs:
+  sync-news:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up uv & Python
+        uses: astral-sh/setup-uv@v5
+        with:
+          python-version: "3.12"
+          enable-cache: true
+
+      - name: Install dependencies
+        run: uv sync --locked
+
+      - name: Lint & format check (ruff)
+        run: |
+          uv run ruff check .
+          uv run ruff format --check .
+
+      - name: Pull daily AI & tech news via Gemini and sync to Google Sheets
+        env:
+          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+          GOOGLE_SHEET_WEB_APP_URL: ${{ secrets.GOOGLE_SHEET_WEB_APP_URL }}
+          GOOGLE_SHEET_TOKEN: ${{ secrets.GOOGLE_SHEET_TOKEN }}
+          INPUT_QUERY: ${{ github.event.inputs.query }}
+          INPUT_LIMIT: ${{ github.event.inputs.limit }}
+          INPUT_DATE: ${{ github.event.inputs.date }}
+        run: |
+          args=()
+          if [ -n "$INPUT_QUERY" ]; then args+=(--query "$INPUT_QUERY"); fi
+          if [ -n "$INPUT_LIMIT" ]; then args+=(--limit "$INPUT_LIMIT"); fi
+          if [ -n "$INPUT_DATE" ]; then args+=(--date "$INPUT_DATE"); fi
+          uv run python sync_news.py "${args[@]}"
