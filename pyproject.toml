@@ -5,6 +5,7 @@ description = "Weekly sync of trending Agentic AI GitHub repositories to Google 
 readme = "README.md"
 requires-python = ">=3.12"
 dependencies = [
+    "google-genai",
     "langin",
     "python-dotenv",
     "requests",
