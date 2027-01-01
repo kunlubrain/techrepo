@@ -21,7 +21,7 @@ from google.genai import types
 
 logger = logging.getLogger(__name__)
 
-DEFAULT_MODEL = "gemini-2.5-flash"
+DEFAULT_MODEL = "gemini-3.5-flash-lite"
 BERLIN_TZ = ZoneInfo("Europe/Berlin")
 REQUEST_TIMEOUT_SECONDS = 30
 HOT_SHEET = "hot"

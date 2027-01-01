@@ -63,7 +63,7 @@ Optional flags:
 
 ### Daily AI & Tech News (`sync_news.py`)
 
-Pull daily AI & tech news via Gemini (`gemini-2.5-flash`) + Google Search grounding, overwrite `hot`, and append to `dump`:
+Pull daily AI & tech news via Gemini (`gemini-3.5-flash-lite`) + Google Search grounding, overwrite `hot`, and append to `dump`:
 
 ```bash
 # Default: 3 serial prompts (General AI & Tech, Agentic Coding, AI Startup Funding) for today (Europe/Berlin)
@@ -77,7 +77,7 @@ Optional flags:
 - `--query "..."`: Custom prompt(s), semicolon-separated, instead of the 3 default prompts
 - `--limit N`: Maximum number of deduplicated articles to keep
 - `--date YYYY-MM-DD`: Reference date in `Europe/Berlin` (defaults to today)
-- `--model gemini-2.5-flash`: Gemini model ID
+- `--model gemini-3.5-flash-lite`: Gemini model ID
 - `--dry-run`: Print normalized JSON rows to stdout without posting to Google Sheets
 
 ## Development Checks
