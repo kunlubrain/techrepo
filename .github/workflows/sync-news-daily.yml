@@ -17,6 +17,10 @@ on:
         description: "Optional reference date (YYYY-MM-DD, defaults to today in Europe/Berlin)"
         required: false
         default: ""
+      model:
+        description: "Optional Gemini model alias/ID (helium, neon, flash)"
+        required: false
+        default: ""
 
 jobs:
   sync-news:
@@ -48,9 +52,11 @@ jobs:
           INPUT_QUERY: ${{ github.event.inputs.query }}
           INPUT_LIMIT: ${{ github.event.inputs.limit }}
           INPUT_DATE: ${{ github.event.inputs.date }}
+          INPUT_MODEL: ${{ github.event.inputs.model }}
         run: |
           args=()
           if [ -n "$INPUT_QUERY" ]; then args+=(--query "$INPUT_QUERY"); fi
           if [ -n "$INPUT_LIMIT" ]; then args+=(--limit "$INPUT_LIMIT"); fi
           if [ -n "$INPUT_DATE" ]; then args+=(--date "$INPUT_DATE"); fi
+          if [ -n "$INPUT_MODEL" ]; then args+=(--model "$INPUT_MODEL"); fi
           uv run python sync_news.py "${args[@]}"
