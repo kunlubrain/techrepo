@@ -63,22 +63,32 @@ Optional flags:
 
 ### Daily AI & Tech News (`sync_news.py`)
 
-Pull daily AI & tech news via Gemini (`gemini-3.5-flash-lite`) + Google Search grounding, overwrite `hot`, and append to `dump`:
+Pull daily AI & tech news via Gemini (`gemini-helium` by default) + Google Search grounding, merge any recent rows from `hotpick`, overwrite `hot`, append to `dump`, and log token usage to `log`:
 
 ```bash
-# Default: 3 serial prompts (General AI & Tech, Agentic Coding, AI Startup Funding) for today (Europe/Berlin)
+# Default: 3 serial prompts (AI/tech/physical AI/chips, Agentic Coding, AI Startup Funding) for today (Europe/Berlin)
+# Writes directly to 'hot' (overwrite) and 'dump' (append)
 uv run python sync_news.py
 
-# Local test with limit, custom query, and/or specific date (--dry-run skips Google Sheets)
-uv run python sync_news.py --query "Agentic AI" --limit 10 --date 2027-01-01 --dry-run
+# Write to Google Sheets with custom query and limit (omit --dry-run to update the sheet)
+uv run python sync_news.py --query "Agentic AI" --limit 10
+
+# Preview JSON without writing to Google Sheets (--dry-run)
+uv run python sync_news.py --query "Agentic AI" --limit 10 --date 2027-01-01 --model flash --dry-run
 ```
 
 Optional flags:
 - `--query "..."`: Custom prompt(s), semicolon-separated, instead of the 3 default prompts
-- `--limit N`: Maximum number of deduplicated articles to keep
+- `--limit N`: Maximum articles for the first prompt (default: `25`; prompts 2 and 3 default to `10`)
+- `--limitall N`: Override the `10` limit for prompts 2 and 3
 - `--date YYYY-MM-DD`: Reference date in `Europe/Berlin` (defaults to today)
-- `--model gemini-3.5-flash-lite`: Gemini model ID
+- `--model <alias|id>`: Model alias (`helium`, `neon`, `flash`) or full API model ID (default: `gemini-helium`)
 - `--dry-run`: Print normalized JSON rows to stdout without posting to Google Sheets
+
+Supported model aliases:
+- `helium` → `gemini-helium` *(default — everyday news & live summaries)*
+- `neon` → `gemini-4-neon` *(dense analytical & technical news)*
+- `flash` → `gemini-3.8-flash` *(high-speed / low-cost parsing)*
 
 ## Development Checks
 
