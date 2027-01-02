@@ -21,14 +21,27 @@ from google.genai import types
 
 logger = logging.getLogger(__name__)
 
-DEFAULT_MODEL = "gemini-3.5-flash-lite"
+DEFAULT_MODEL = "gemini-helium"
+GEMINI_TIMEOUT_MS = 60_000
+DEFAULT_PRIMARY_LIMIT = 25
+SECONDARY_PROMPT_DEFAULT_LIMIT = 10
+MODEL_ALIASES: dict[str, str] = {
+    "helium": "gemini-helium",
+    "neon": "gemini-4-neon",
+    "flash": "gemini-3.8-flash",
+}
 BERLIN_TZ = ZoneInfo("Europe/Berlin")
 REQUEST_TIMEOUT_SECONDS = 30
 HOT_SHEET = "hot"
+HOTPICK_SHEET = "hotpick"
 DUMP_SHEET = "dump"
+LOG_SHEET = "log"
 
 DEFAULT_PROMPTS: tuple[str, ...] = (
-    "Important news about AI and tech in the last 24 hours. Given each a shocking score.",
+    (
+        'Important news about (AI OR tech OR "physical AI" OR robotics OR chips OR semiconductors) '
+        "in the last 24 hours. Given each a shocking score."
+    ),
     (
         "Important news about agentic coding e.g. adoption in industry or new tools etc. "
         "in the last 24 hours. Given each a shocking score."
@@ -98,8 +111,8 @@ def _clean_http_url(value: Any) -> str:
     return ""
 
 
-def _validate_date(value: Any, *, fallback: str) -> str:
-    """Validate YYYY-MM-DD date string or return fallback."""
+def _validate_date(value: Any, *, fallback: str | None = None) -> str:
+    """Validate YYYY-MM-DD date string or return fallback (empty string if None)."""
     if isinstance(value, str):
         candidate = value.strip()[:10]
         try:
@@ -107,7 +120,7 @@ def _validate_date(value: Any, *, fallback: str) -> str:
             return candidate
         except ValueError:
             pass
-    return fallback
+    return fallback or ""
 
 
 def _clamp_shocking(value: Any) -> float:
@@ -156,6 +169,7 @@ def build_prompt(
 ) -> str:
     """Append timestamp, date, and JSON schema instructions to a base prompt."""
     utc_iso = utc_now_iso or dt.datetime.now(dt.UTC).isoformat(timespec="seconds")
+    yesterday = (dt.date.fromisoformat(target_date) - dt.timedelta(days=1)).isoformat()
     limit_note = (
         f"- Return at most {limit} of the highest-impact items.\n"
         if limit is not None and limit > 0
@@ -164,10 +178,16 @@ def build_prompt(
     return (
         f"{base_prompt.strip()}\n\n"
         f"Current UTC time: {utc_iso}\n"
-        f"Reference date (Europe/Berlin): {target_date}\n\n"
+        f"Reference date (Europe/Berlin): {target_date} "
+        f"(allowed window: {yesterday} to {target_date})\n\n"
         "Instructions:\n"
         "- Use Google Search to verify important artificial intelligence and technology news "
-        f"published in the last 24 hours relative to {target_date}.\n"
+        f"published between {yesterday} and {target_date} (last 24-36 hours).\n"
+        "- STRICT DATE RULE: Only include articles whose ACTUAL original publication date "
+        f"(verified in the search result) is {yesterday} or {target_date}. "
+        f"NEVER guess or rewrite an older article's date to {yesterday} or {target_date}. "
+        "If an article is older or its date cannot be verified, "
+        "OMIT it and return [] if none qualify.\n"
         f"{limit_note}"
         "- Return ONLY a JSON array matching this schema (or [] if none):\n"
         "  - title: concise, factual headline of the story\n"
@@ -182,6 +202,14 @@ def build_prompt(
         "(e.g. AI, Tech, Regulation, Semiconductors, Robotics)\n"
         '  - keywords: array of {"name": string} with short, specific keyword phrases\n'
     )
+
+
+def resolve_model(model: str | None) -> str:
+    """Resolve a short model alias (e.g. 'carbon') or return the model ID."""
+    if not model or not model.strip():
+        return DEFAULT_MODEL
+    cleaned = model.strip()
+    return MODEL_ALIASES.get(cleaned.lower(), cleaned)
 
 
 def parse_queries(raw_query: str | None) -> list[str]:
@@ -201,7 +229,7 @@ def parse_queries(raw_query: str | None) -> list[str]:
     return queries
 
 
-def normalize_article(item: Any, *, default_date: str) -> dict[str, Any] | None:
+def normalize_article(item: Any, *, default_date: str | None = None) -> dict[str, Any] | None:
     """Normalize a raw Gemini JSON item into the internal article representation."""
     if not isinstance(item, dict):
         return None
@@ -210,6 +238,8 @@ def normalize_article(item: Any, *, default_date: str) -> dict[str, Any] | None:
         return None
 
     date_str = _validate_date(item.get("date"), fallback=default_date)
+    if not date_str:
+        return None
     raw_url = (
         item.get("source_url") if item.get("source_url") is not None else item.get("sourceUrl")
     )
@@ -234,13 +264,20 @@ def deduplicate_articles(
     default_date: str,
     limit: int | None = None,
 ) -> list[dict[str, Any]]:
-    """Normalize and deduplicate articles by source_url (fallback: date|title)."""
+    """Normalize, filter to [today-1, today], and deduplicate by source_url."""
+    min_date = (dt.date.fromisoformat(default_date) - dt.timedelta(days=1)).isoformat()
+    max_date = default_date
     seen_keys: set[str] = set()
     deduped: list[dict[str, Any]] = []
+    dropped_old = 0
 
     for raw in items:
-        article = normalize_article(raw, default_date=default_date)
+        article = normalize_article(raw, default_date=None)
         if article is None:
+            dropped_old += 1
+            continue
+        if article["date"] < min_date or article["date"] > max_date:
+            dropped_old += 1
             continue
 
         if article["source_url"]:
@@ -256,7 +293,91 @@ def deduplicate_articles(
         if limit is not None and limit > 0 and len(deduped) >= limit:
             break
 
+    if dropped_old:
+        logger.info(
+            "Filtered out %d article(s) outside %s..%s or missing a valid date.",
+            dropped_old,
+            min_date,
+            max_date,
+        )
+
     return deduped
+
+
+def _parse_json_list_field(value: Any) -> list[dict[str, Any]]:
+    """Parse a JSON array string (or list) from a sheet cell into a list."""
+    if isinstance(value, list):
+        return value
+    if isinstance(value, str) and value.strip():
+        try:
+            parsed = json.loads(value)
+            if isinstance(parsed, list):
+                return parsed
+        except ValueError:
+            pass
+    return []
+
+
+def fetch_hotpick_articles(
+    *,
+    web_app_url: str,
+    token: str,
+    target_date: str,
+    sheet: str = HOTPICK_SHEET,
+) -> list[dict[str, Any]]:
+    """Fetch manually curated articles from 'hotpick' via doGet."""
+    try:
+        response = requests.get(
+            web_app_url,
+            params={"token": token, "sheet": sheet},
+            timeout=REQUEST_TIMEOUT_SECONDS,
+            allow_redirects=True,
+        )
+        response.raise_for_status()
+        payload = response.json()
+    except (requests.RequestException, ValueError) as exc:
+        logger.warning("Could not read '%s' sheet (continuing without hotpick): %s", sheet, exc)
+        return []
+
+    if not isinstance(payload, dict) or payload.get("status") != "ok":
+        logger.warning(
+            "Unexpected '%s' doGet response (continuing without hotpick): %s",
+            sheet,
+            payload,
+        )
+        return []
+
+    values = payload.get("values")
+    if not isinstance(values, list) or len(values) < 2:
+        return []
+
+    headers = [str(h).strip() for h in values[0]]
+    raw_items: list[dict[str, Any]] = []
+    for row in values[1:]:
+        if not isinstance(row, list):
+            continue
+        row_map = {
+            headers[idx]: row[idx] if idx < len(row) and row[idx] is not None else ""
+            for idx in range(len(headers))
+        }
+        title = str(row_map.get("title") or "").strip()
+        if not title:
+            continue
+        date_val = str(row_map.get("date") or "").strip() or target_date
+        raw_items.append(
+            {
+                "title": title,
+                "date": date_val,
+                "shocking": row_map.get("shocking", 0.0),
+                "entity": _parse_json_list_field(row_map.get("entity")),
+                "topics": _parse_json_list_field(row_map.get("topics")),
+                "keywords": _parse_json_list_field(row_map.get("keywords")),
+                "source_url": row_map.get("source_url", ""),
+            }
+        )
+
+    logger.info("Loaded %d candidate row(s) from '%s'.", len(raw_items), sheet)
+    return raw_items
 
 
 def to_sheet_row(article: dict[str, Any]) -> dict[str, Any]:
@@ -290,6 +411,7 @@ def query_gemini_news(
     prompt: str,
     *,
     model: str = DEFAULT_MODEL,
+    usage_totals: dict[str, int] | None = None,
 ) -> list[Any]:
     """Call Gemini with Google Search grounding and parse the JSON array response."""
     response = client.models.generate_content(
@@ -297,10 +419,21 @@ def query_gemini_news(
         contents=prompt,
         config=types.GenerateContentConfig(
             tools=[{"google_search": {}}],
+            automatic_function_calling=types.AutomaticFunctionCallingConfig(disable=True),
+            thinking_config=types.ThinkingConfig(thinking_budget=0),
             response_mime_type="application/json",
             response_schema=NEWS_RESPONSE_SCHEMA,
         ),
     )
+    if usage_totals is not None:
+        meta = getattr(response, "usage_metadata", None)
+        if meta is not None:
+            usage_totals["tokenout"] = usage_totals.get("tokenout", 0) + int(
+                getattr(meta, "candidates_token_count", 0) or 0
+            )
+            usage_totals["tokenthinking"] = usage_totals.get("tokenthinking", 0) + int(
+                getattr(meta, "thoughts_token_count", 0) or 0
+            )
     raw_text = getattr(response, "text", None)
     if not isinstance(raw_text, str) or not raw_text.strip():
         raise RuntimeError("Gemini returned an empty response.")
@@ -323,22 +456,40 @@ def fetch_news_articles(
     queries: list[str],
     model: str = DEFAULT_MODEL,
     limit: int | None = None,
+    limit_all: int | None = None,
+    usage_totals: dict[str, int] | None = None,
 ) -> list[dict[str, Any]]:
     """Run all prompts serially via Gemini + Google Search and deduplicate."""
-    client = genai.Client(api_key=gemini_api_key)
+    client = genai.Client(
+        api_key=gemini_api_key,
+        http_options=types.HttpOptions(timeout=GEMINI_TIMEOUT_MS),
+    )
     all_raw: list[Any] = []
+    secondary_limit = limit_all if limit_all is not None else SECONDARY_PROMPT_DEFAULT_LIMIT
 
     for idx, base_prompt in enumerate(queries, start=1):
-        full_prompt = build_prompt(base_prompt, target_date=target_date, limit=limit)
-        logger.info("Running prompt %d/%d (%r)...", idx, len(queries), base_prompt[:60])
+        prompt_limit = limit if idx == 1 else secondary_limit
+        full_prompt = build_prompt(base_prompt, target_date=target_date, limit=prompt_limit)
+        logger.info(
+            "Running prompt %d/%d (limit=%s, %r)...",
+            idx,
+            len(queries),
+            prompt_limit,
+            base_prompt[:60],
+        )
         try:
-            items = query_gemini_news(client, full_prompt, model=model)
+            items = query_gemini_news(
+                client,
+                full_prompt,
+                model=model,
+                usage_totals=usage_totals,
+            )
         except Exception as exc:
             raise RuntimeError(f"Prompt {idx}/{len(queries)} failed: {exc}") from exc
         logger.info("Prompt %d/%d returned %d raw item(s).", idx, len(queries), len(items))
         all_raw.extend(items)
 
-    return deduplicate_articles(all_raw, default_date=target_date, limit=limit)
+    return deduplicate_articles(all_raw, default_date=target_date)
 
 
 def post_to_google_sheet(
@@ -403,8 +554,17 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     parser.add_argument(
         "--limit",
         type=int,
+        default=DEFAULT_PRIMARY_LIMIT,
+        help=(
+            f"Max articles for the first prompt (default: {DEFAULT_PRIMARY_LIMIT}; "
+            f"prompts 2+ default to {SECONDARY_PROMPT_DEFAULT_LIMIT})"
+        ),
+    )
+    parser.add_argument(
+        "--limitall",
+        type=int,
         default=None,
-        help="Optional maximum number of deduplicated articles to keep",
+        help="Optional max articles for prompts 2 and 3 (overrides default 10)",
     )
     parser.add_argument(
         "--date",
@@ -414,7 +574,7 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     parser.add_argument(
         "--model",
         default=DEFAULT_MODEL,
-        help=f"Gemini model ID (default: {DEFAULT_MODEL})",
+        help=(f"Gemini model ID or alias: helium, neon, flash (default: {DEFAULT_MODEL})"),
     )
     parser.add_argument(
         "--dry-run",
@@ -465,13 +625,28 @@ def main(argv: list[str] | None = None) -> int:
         logger.error("No valid queries provided.")
         return 1
 
-    articles = fetch_news_articles(
+    resolved_model = resolve_model(args.model)
+    usage_totals: dict[str, int] = {"tokenout": 0, "tokenthinking": 0}
+    gemini_articles = fetch_news_articles(
         gemini_api_key=gemini_api_key,
         target_date=target_date,
         queries=queries,
-        model=args.model,
+        model=resolved_model,
         limit=args.limit,
+        limit_all=args.limitall,
+        usage_totals=usage_totals,
     )
+
+    hotpick_raw: list[dict[str, Any]] = []
+    if web_app_url and sheet_token:
+        hotpick_raw = fetch_hotpick_articles(
+            web_app_url=web_app_url,
+            token=sheet_token,
+            target_date=target_date,
+        )
+
+    # Merge hotpick (first, so manual curations take precedence) with Gemini articles
+    articles = deduplicate_articles([*hotpick_raw, *gemini_articles], default_date=target_date)
 
     if not articles:
         logger.warning(
@@ -483,9 +658,11 @@ def main(argv: list[str] | None = None) -> int:
 
     rows = [to_sheet_row(article) for article in articles]
     logger.info(
-        "Normalized %d unique article(s) (first id=%s).",
+        "Normalized %d unique article(s) (first id=%s, tokenout=%d, tokenthinking=%d).",
         len(rows),
         articles[0]["id"],
+        usage_totals["tokenout"],
+        usage_totals["tokenthinking"],
     )
 
     if args.dry_run:
@@ -506,11 +683,27 @@ def main(argv: list[str] | None = None) -> int:
         mode="append",
         rows=rows,
     )
+    log_row = {
+        "task": f"sync_news ({resolved_model}, articles={len(rows)})",
+        "tokenout": usage_totals["tokenout"],
+        "tokenthinking": usage_totals["tokenthinking"],
+        "time": dt.datetime.now(dt.UTC).isoformat(timespec="seconds"),
+    }
+    post_to_google_sheet(
+        web_app_url=web_app_url,
+        token=sheet_token,
+        sheet=LOG_SHEET,
+        mode="append",
+        rows=[log_row],
+    )
     logger.info(
-        "Sync complete: articles=%d, hot_written=%s, dump_written=%s",
+        "Sync complete: articles=%d, hot_written=%s, dump_written=%s, "
+        "tokenout=%d, tokenthinking=%d",
         len(rows),
         hot_res.get("written", len(rows)),
         dump_res.get("written", len(rows)),
+        usage_totals["tokenout"],
+        usage_totals["tokenthinking"],
     )
     return 0
 
